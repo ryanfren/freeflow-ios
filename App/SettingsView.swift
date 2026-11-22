@@ -6,7 +6,6 @@ struct SettingsView: View {
     @State private var pressEnter = Settings.pressEnterCommandEnabled
     @State private var editMode = Settings.editModeEnabled
     @State private var haptics = Settings.hapticsEnabled
-    @State private var sounds = Settings.soundsEnabled
     @State private var autoStart = Settings.autoStartEnabled
     @State private var switchBack = Settings.switchBackEnabled
     @State private var dictationLanguage = Settings.dictationLanguage
@@ -66,8 +65,6 @@ struct SettingsView: View {
                         .onChange(of: switchBack) { _, value in Settings.switchBackEnabled = value }
                     Toggle("Haptics", isOn: $haptics)
                         .onChange(of: haptics) { _, value in Settings.hapticsEnabled = value }
-                    Toggle("Start and stop sounds", isOn: $sounds)
-                        .onChange(of: sounds) { _, value in Settings.soundsEnabled = value }
                 } header: {
                     Text("Keyboard")
                 } footer: {
@@ -77,7 +74,8 @@ struct SettingsView: View {
                 Section {
                     LabeledContent("Transcription", value: GroqModel.transcription)
                     LabeledContent("Cleanup", value: GroqModel.cleanupPrimary.id)
-                    LabeledContent("Cleanup fallback", value: GroqModel.cleanupFallback.id)
+                    LabeledContent("Cleanup fallbacks", value: "\(GroqModel.cleanupFallback.id), \(GroqModel.cleanupLastResort.id)")
+                    LabeledContent("Transcription fallback", value: GroqModel.transcriptionFallback)
                     if model.hasAPIKey {
                         Button("Remove API key", role: .destructive) { confirmingKeyRemoval = true }
                     } else {

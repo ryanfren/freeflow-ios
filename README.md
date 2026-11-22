@@ -4,7 +4,7 @@ A personal iOS port of [FreeFlow](https://github.com/zachlatta/freeflow), the op
 
 ## What it does
 
-- **Dictation:** records in the keyboard, transcribes with Groq `whisper-large-v3`, then cleans up with `openai/gpt-oss-20b` (fallback `qwen/qwen3.8-27b`) using FreeFlow's cleanup prompt.
+- **Dictation:** records in the keyboard, transcribes with Groq `whisper-large-v3`, then cleans up with `openai/gpt-oss-20b` using FreeFlow's cleanup prompt. When Groq rate-limits a model it falls back to `qwen/qwen3.8-27b`, then `openai/gpt-oss-120b`, and to `whisper-large-v3-turbo` for transcription.
 - **Nothing is lost:** audio is written to disk as you speak, before any network call. If transcription or cleanup fails, the keyboard offers Retry, and the app's History tab can retry or re-transcribe any saved recording.
 - **Edit Mode:** select text, then dictate an instruction ("make this shorter"). The selection is replaced with the rewrite.
 - **Voice macros:** a whole dictation that matches a saved phrase inserts that macro's text.

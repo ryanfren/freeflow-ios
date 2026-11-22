@@ -17,12 +17,18 @@ struct ModelCooldowns {
         return expiry > 0 && now.timeIntervalSince1970 < expiry
     }
 
+    /// Seconds until the model can be used again; 0 when it is available.
+    func remaining(_ model: String, now: Date = Date()) -> TimeInterval {
+        max(0, defaults.double(forKey: key(model)) - now.timeIntervalSince1970)
+    }
+
     func set(_ model: String, retryAfter: TimeInterval, now: Date = Date()) {
         defaults.set(now.addingTimeInterval(max(retryAfter, 1)).timeIntervalSince1970, forKey: key(model))
     }
 
     /// How long Groq says to wait, from a 429 response's headers.
-    static func retryAfter(from response: HTTPURLResponse) -> TimeInterval {
+    /// - Parameter bodyHint: a wait time parsed from the error message, used when no header gives one.
+    static func retryAfter(from response: HTTPURLResponse, bodyHint: TimeInterval? = nil) -> TimeInterval {
         func header(_ name: String) -> String? { response.value(forHTTPHeaderField: name) }
         // No requests left: wait for the request quota (often the daily one) to reset.
         if let remaining = header("x-ratelimit-remaining-requests").flatMap({ Double($0.trimmingCharacters(in: .whitespaces)) }),
@@ -31,6 +37,7 @@ struct ModelCooldowns {
             return reset
         }
         if let value = header("retry-after").flatMap(parseDuration) { return value }
+        if let bodyHint { return bodyHint }
         if let value = header("x-ratelimit-reset-tokens").flatMap(parseDuration) { return value }
         return defaultSeconds
     }

@@ -48,6 +48,10 @@ struct DictationEntry: Codable, Identifiable, Equatable {
     var translatedTo: String?
     /// The last cleanup request sent (model, system and user messages), for inspection.
     var prompt: String?
+    /// One line per request made for this dictation (model, status, rate-limit figures).
+    var requestLog: [String]?
+    /// When a rate limit that stopped this dictation is expected to clear.
+    var retryAt: Date?
     /// The last error, in user-readable form.
     var error: String?
     /// The text reached a text field.

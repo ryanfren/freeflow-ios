@@ -35,6 +35,14 @@ struct DictationPipeline {
     var store = HistoryStore.shared
     var options = Options()
     var cooldowns = ModelCooldowns()
+    /// Collects a line per request during a run; saved on the entry for troubleshooting.
+    let requestLog = RequestLog()
+
+    private var loggingClient: GroqClient {
+        var client = client
+        client.log = { [requestLog] in requestLog.add($0) }
+        return client
+    }
 
     /// Processes the entry and returns its updated state. Never throws: failures are
     /// recorded on the entry (`status == .failed`, or `cleanupFailed` with raw text).
@@ -48,6 +56,8 @@ struct DictationPipeline {
         entry.status = .processing
         entry.owner = AppGroup.isKeyboardExtension ? .keyboard : .app
         entry.error = nil
+        entry.retryAt = nil
+        requestLog.reset()
         entry.prompt = nil
         entry.translatedTo = nil
         entry.pressEnter = false
@@ -58,8 +68,7 @@ struct DictationPipeline {
         if entry.rawTranscript == nil {
             await onStage(.transcribing)
             do {
-                let language = options.dictationLanguage.isEmpty ? nil : options.dictationLanguage
-                entry.rawTranscript = try await client.transcribe(fileURL: store.audioURL(for: id), language: language)
+                entry.rawTranscript = try await transcribe(store.audioURL(for: id))
                 store.save(entry)
             } catch {
                 return fail(entry, error)
@@ -144,6 +153,7 @@ struct DictationPipeline {
                 entry.outcome = translating ? "Translation failed, transcript used" : "Cleanup failed, raw transcript used"
                 entry.cleanupFailed = true
                 entry.error = Self.message(for: error)
+                entry.retryAt = Self.retryDate(for: error)
             }
         }
 
@@ -159,6 +169,44 @@ struct DictationPipeline {
     }
 
     // MARK: Requests
+
+    /// Transcribes with the main Whisper model, or the turbo model when the main one is
+    /// rate-limited or gone.
+    private func transcribe(_ audioURL: URL) async throws -> String {
+        let language = options.dictationLanguage.isEmpty ? nil : options.dictationLanguage
+        let models = GroqModel.transcriptionChain.filter { !cooldowns.isCoolingDown($0) }
+        guard !models.isEmpty else {
+            throw GroqError.rateLimited(
+                model: "transcription",
+                retryAfter: GroqModel.transcriptionChain.map { cooldowns.remaining($0) }.min() ?? 0,
+                limit: nil
+            )
+        }
+        var lastError: Error = GroqError.invalidResponse
+        for model in models {
+            do {
+                return try await loggingClient.transcribe(fileURL: audioURL, language: language, model: model)
+            } catch let error as GroqError {
+                lastError = error
+                switch error {
+                case .rateLimited(_, let retryAfter, _): cooldowns.set(model, retryAfter: retryAfter)
+                case .modelUnavailable: cooldowns.set(model, retryAfter: Self.unavailableCooldown)
+                default: throw error
+                }
+            }
+        }
+        throw lastError
+    }
+
+    /// How long a model Groq says it does not have is left alone.
+    static let unavailableCooldown: TimeInterval = 6 * 3600
+
+    /// Output budget for a cleanup request. Rate limits are counted in tokens, so asking
+    /// for far more than a short dictation could need wastes the per-minute allowance.
+    static func completionBudget(forInput text: String) -> Int {
+        let estimatedTokens = text.utf8.count / 3
+        return min(4096, max(800, estimatedTokens * 2 + 800))
+    }
 
     private typealias Output = (text: String, outcome: String, prompt: String)
 
@@ -247,30 +295,38 @@ SELECTED_TEXT: "\(selectedText)"
 
     private struct SuspectedInstructionExecution: Error {}
 
-    /// Sends the request to the primary cleanup model, then the fallback, skipping any
-    /// model Groq has rate-limited. `accept` turns the reply into the result or rejects it.
+    /// Sends the request down the chain of cleanup models, skipping any that Groq has
+    /// rate-limited. `accept` turns the reply into the result or rejects it.
     private func chatWithFallback(
         system: String,
         user: String,
         accept: (String) throws -> String
     ) async throws -> (text: String, prompt: String) {
-        let models = [GroqModel.cleanupPrimary, GroqModel.cleanupFallback].filter { !cooldowns.isCoolingDown($0.id) }
+        let chain = GroqModel.cleanupChain
+        let models = chain.filter { !cooldowns.isCoolingDown($0.id) }
         guard !models.isEmpty else {
-            throw GroqError.rateLimited(model: "both cleanup models", retryAfter: 0)
+            throw GroqError.rateLimited(
+                model: "every cleanup model",
+                retryAfter: chain.map { cooldowns.remaining($0.id) }.min() ?? 0,
+                limit: nil
+            )
         }
+        let budget = Self.completionBudget(forInput: user)
         var lastError: Error = GroqError.emptyOutput
         for model in models {
             do {
-                let content = try await client.chat(model: model, system: system, user: user)
+                let content = try await loggingClient.chat(model: model, system: system, user: user, maxCompletionTokens: budget)
                 let text = try accept(content)
                 return (text, "Model: \(model.id)\n\n[System]\n\(system)\n\n[User]\n\(user)")
             } catch let error as GroqError {
                 lastError = error
-                // Only these are worth a second model; auth or network errors would repeat.
+                // Only these are worth another model; auth or network errors would repeat.
                 switch error {
-                case .rateLimited(_, let retryAfter):
+                case .rateLimited(_, let retryAfter, _):
                     cooldowns.set(model.id, retryAfter: retryAfter)
-                case .emptyOutput, .http(status: 500...599), .invalidResponse:
+                case .modelUnavailable:
+                    cooldowns.set(model.id, retryAfter: Self.unavailableCooldown)
+                case .emptyOutput, .http(status: 500...599), .invalidResponse, .timedOut:
                     break
                 default:
                     throw error
@@ -310,6 +366,7 @@ SELECTED_TEXT: "\(selectedText)"
     private func finish(_ entry: DictationEntry) -> DictationEntry {
         var entry = entry
         entry.status = .done
+        entry.requestLog = requestLog.lines
         store.save(entry)
         store.prune()
         return entry
@@ -319,12 +376,39 @@ SELECTED_TEXT: "\(selectedText)"
         var entry = entry
         entry.status = .failed
         entry.error = Self.message(for: error)
+        entry.retryAt = Self.retryDate(for: error)
+        entry.requestLog = requestLog.lines
         store.save(entry)
         return entry
+    }
+
+    /// When a rate limit that caused this error should have cleared.
+    static func retryDate(for error: Error) -> Date? {
+        guard case GroqError.rateLimited(_, let retryAfter, _) = error else { return nil }
+        return Date().addingTimeInterval(max(retryAfter, 1))
     }
 
     static func message(for error: Error) -> String {
         if error is CancellationError { return "Cancelled." }
         return (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+    }
+}
+
+/// A thread-safe list of request log lines.
+final class RequestLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [String] = []
+
+    var lines: [String] {
+        lock.lock(); defer { lock.unlock() }
+        return storage
+    }
+
+    func add(_ line: String) {
+        lock.lock(); storage.append(line); lock.unlock()
+    }
+
+    func reset() {
+        lock.lock(); storage.removeAll(); lock.unlock()
     }
 }

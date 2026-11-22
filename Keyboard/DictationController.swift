@@ -1,5 +1,4 @@
 import AVFoundation
-import AudioToolbox
 import Observation
 import UIKit
 
@@ -59,6 +58,8 @@ final class DictationController {
         var text: String
         var isError = false
         var action: Action?
+        /// When a rate limit behind this banner clears; shown as a countdown.
+        var retryAt: Date?
 
         var actionTitle: String? {
             switch action {
@@ -99,6 +100,7 @@ final class DictationController {
     private var startTimeout: Task<Void, Never>?
     private var processing: Task<Void, Never>?
     private var isVisible = false
+    private var autoRetry: Task<Void, Never>?
     /// Start recording once the capture page has loaded (the keyboard appeared before it did).
     private var startWhenReady = false
 
@@ -214,6 +216,7 @@ final class DictationController {
     }
 
     func performBannerAction() {
+        autoRetry?.cancel()
         guard let action = banner?.action else { return }
         banner = nil
         switch action {
@@ -262,8 +265,6 @@ final class DictationController {
         levels = []
         elapsed = 0
         phase = .starting
-        // Played before the microphone opens so it is not part of the recording.
-        sound(Self.startSound)
         microphone.open()
 
         startTimeout?.cancel()
@@ -352,7 +353,6 @@ final class DictationController {
             return
         }
         haptic(.light)
-        sound(Self.stopSound)
         // From here the audio is safely on disk, whatever happens to the requests.
         entry.status = .recorded
         entry.duration = duration
@@ -391,11 +391,29 @@ final class DictationController {
         }
     }
 
+    /// A dictation stopped by a rate limit retries by itself once the limit clears, as
+    /// long as its banner is still showing.
+    private func scheduleAutoRetry(_ entry: DictationEntry) {
+        autoRetry?.cancel()
+        guard let retryAt = entry.retryAt else { return }
+        let wait = retryAt.timeIntervalSinceNow + 0.5
+        guard wait < 120 else { return }
+        let id = entry.id
+        autoRetry = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(max(wait, 0)))
+            guard !Task.isCancelled, let self, self.isVisible, self.phase == .idle,
+                  self.banner?.action == .retry(id) else { return }
+            self.banner = nil
+            self.process(id)
+        }
+    }
+
     private func completed(_ entry: DictationEntry) {
         switch entry.status {
         case .failed:
             haptic(.rigid)
-            banner = Banner(text: entry.error ?? "Dictation failed", isError: true, action: .retry(entry.id))
+            banner = Banner(text: entry.error ?? "Dictation failed", isError: true, action: .retry(entry.id), retryAt: entry.retryAt)
+            scheduleAutoRetry(entry)
         case .done:
             deliver(entry, checkField: true)
         case .recording, .recorded, .processing:
@@ -449,7 +467,12 @@ final class DictationController {
         haptic(.light)
 
         if entry.cleanupFailed {
-            banner = Banner(text: "Inserted without cleanup: \(entry.error ?? "cleanup failed"). Retry in FreeFlow history.", isError: true)
+            // The words are in the field as spoken; only the tidy-up is missing.
+            banner = Banner(
+                text: "Inserted as spoken. \(entry.error ?? "Cleanup failed.")",
+                isError: true,
+                retryAt: entry.retryAt
+            )
             return
         }
         if banner?.isError == true { banner = nil }
@@ -485,15 +508,6 @@ final class DictationController {
         case .go: return "a short command or address field"
         default: return "a text field"
         }
-    }
-
-    /// The system's own begin- and end-recording tones.
-    private static let startSound: SystemSoundID = 1113
-    private static let stopSound: SystemSoundID = 1114
-
-    private func sound(_ id: SystemSoundID) {
-        guard Settings.soundsEnabled else { return }
-        AudioServicesPlaySystemSound(id)
     }
 
     private func haptic(_ style: UIImpactFeedbackGenerator.FeedbackStyle) {

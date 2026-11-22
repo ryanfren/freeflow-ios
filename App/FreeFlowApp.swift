@@ -70,6 +70,32 @@ final class AppModel {
         keyboardAdded = enabled.contains(keyboardID)
         keyboardSeenWithFullAccess = Settings.keyboardLastSeenWithFullAccess != nil
         entries = store.recoverInterrupted()
+        writeDiagnostics()
+    }
+
+    /// Saves a troubleshooting summary of recent dictations to the app's Documents
+    /// folder, where it can be read from a Mac during development. It holds statuses,
+    /// errors and request logs only: no audio, transcripts or context.
+    private func writeDiagnostics() {
+        let formatter = ISO8601DateFormatter()
+        let rows: [[String: Any]] = entries.prefix(60).map { entry in
+            [
+                "createdAt": formatter.string(from: entry.createdAt),
+                "status": entry.status.rawValue,
+                "duration": (entry.duration * 10).rounded() / 10,
+                "outcome": entry.outcome ?? "",
+                "error": entry.error ?? "",
+                "cleanupFailed": entry.cleanupFailed,
+                "inserted": entry.inserted,
+                "isEdit": entry.isEdit,
+                "rawCharacters": entry.rawTranscript?.count ?? -1,
+                "finalCharacters": entry.finalText?.count ?? -1,
+                "requestLog": entry.requestLog ?? [],
+            ]
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: rows, options: [.prettyPrinted, .sortedKeys]),
+              let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+        try? data.write(to: documents.appendingPathComponent("diagnostics.json"), options: .atomic)
     }
 
     func open(_ url: URL) {

@@ -47,11 +47,6 @@ enum Settings {
         set { defaults.set(newValue, forKey: "switch_back_enabled") }
     }
 
-    static var soundsEnabled: Bool {
-        get { defaults.object(forKey: "sounds_enabled") as? Bool ?? true }
-        set { defaults.set(newValue, forKey: "sounds_enabled") }
-    }
-
     /// Names and jargon cleanup must spell exactly; separated by commas or new lines.
     static var customVocabulary: String {
         get { defaults.string(forKey: "custom_vocabulary") ?? "" }

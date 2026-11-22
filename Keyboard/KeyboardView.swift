@@ -126,11 +126,13 @@ private struct BannerRow: View {
             HStack(spacing: 8) {
                 Image(systemName: banner.isError ? "exclamationmark.triangle.fill" : "info.circle.fill")
                     .foregroundStyle(banner.isError ? Color.orange : Color.secondary)
-                Text(banner.text)
-                    .font(.footnote)
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                TimelineView(.periodic(from: .now, by: 1)) { timeline in
+                    Text(banner.text + Self.countdown(for: banner, now: timeline.date))
+                        .font(.footnote)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.7)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
                 if let title = banner.actionTitle {
                     Button(title) { dictation.performBannerAction() }
                         .font(.footnote.weight(.semibold))
@@ -149,6 +151,19 @@ private struct BannerRow: View {
             .frame(maxHeight: .infinity)
             .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 10))
         }
+    }
+}
+
+extension BannerRow {
+    /// " Retrying in 12s." while a rate limit is clearing, so the wait is visible.
+    static func countdown(for banner: DictationController.Banner, now: Date) -> String {
+        guard let retryAt = banner.retryAt else { return "" }
+        let seconds = Int(retryAt.timeIntervalSince(now).rounded(.up))
+        let time = seconds >= 90 ? "\(seconds / 60) min" : "\(max(seconds, 0))s"
+        if case .retry = banner.action {
+            return seconds > 0 ? (seconds < 120 ? " Retrying in \(time)." : " Try again in \(time).") : " Retrying…"
+        }
+        return seconds > 0 ? " Cleanup is back in \(time)." : " Cleanup is available again."
     }
 }
 

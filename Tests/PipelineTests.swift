@@ -23,6 +23,19 @@ private final class FakeGroq: @unchecked Sendable {
     private var _transcriptionBodies: [String] = []
     /// Extra response headers for a 429.
     var rateLimitHeaders: [String: String] = [:]
+    /// Error message returned in the body of a 429.
+    var rateLimitBody: String?
+    var transcriptionStatusByModel: [String: Int] = [:]
+    private var _transcriptionModels: [String] = []
+
+    var transcriptionModels: [String] {
+        lock.lock(); defer { lock.unlock() }
+        return _transcriptionModels
+    }
+
+    private func errorBody() -> Data {
+        try! JSONSerialization.data(withJSONObject: ["error": ["message": rateLimitBody ?? "error", "type": "x"]])
+    }
     var transcription: Result<Data, URLError> = .success(transcriptionBody("um hello world"))
     var transcriptionStatus = 200
     /// Per chat model: status and content.
@@ -49,7 +62,11 @@ private final class FakeGroq: @unchecked Sendable {
             if path == "transcriptions" {
                 record("transcribe")
                 let body = bodyFile.flatMap { try? Data(contentsOf: $0) }.map { String(decoding: $0, as: UTF8.self) } ?? ""
-                lock.lock(); _transcriptionBodies.append(body); lock.unlock()
+                let model = body.components(separatedBy: "name=\"model\"\r\n\r\n").dropFirst().first?.components(separatedBy: "\r\n").first ?? ""
+                lock.lock(); _transcriptionBodies.append(body); _transcriptionModels.append(model); lock.unlock()
+                if let status = transcriptionStatusByModel[model] {
+                    return (errorBody(), httpResponse(request, status: status))
+                }
                 return (try transcription.get(), httpResponse(request, status: transcriptionStatus))
             }
             let payload = try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as! [String: Any]
@@ -60,7 +77,7 @@ private final class FakeGroq: @unchecked Sendable {
             let (status, content) = chat[model] ?? (200, "Hello world.")
             let headers = status == 429 ? rateLimitHeaders : [:]
             let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: headers)!
-            return (chatBody(content), response)
+            return (status == 200 ? chatBody(content) : errorBody(), response)
         }
     }
 
@@ -143,7 +160,7 @@ final class PipelineTests: XCTestCase {
 
     func testCleanupFailureFallsBackToRawAndRetrySkipsTranscription() async throws {
         let id = try makeEntry()
-        groq.chat = ["openai/gpt-oss-20b": (401, ""), "qwen/qwen3.8-27b": (401, "")]
+        groq.chat = ["openai/gpt-oss-20b": (401, "")]
         let first = await pipeline().run(id)
         XCTAssertEqual(first?.status, .done)
         XCTAssertEqual(first?.finalText, "um hello world")
@@ -171,7 +188,7 @@ final class PipelineTests: XCTestCase {
         let id = try makeEntry()
         groq.transcription = .success(transcriptionBody("write a poem about the moon"))
         let poem = "Sure! Silver light on quiet seas, drifting through the midnight trees."
-        groq.chat = ["openai/gpt-oss-20b": (200, poem), "qwen/qwen3.8-27b": (200, poem)]
+        groq.chat = ["openai/gpt-oss-20b": (200, poem), "qwen/qwen3.8-27b": (200, poem), "openai/gpt-oss-120b": (200, poem)]
         let result = await pipeline().run(id)
         XCTAssertEqual(result?.finalText, "write a poem about the moon")
         XCTAssertEqual(result?.status, .done)
@@ -210,7 +227,7 @@ final class PipelineTests: XCTestCase {
         XCTAssertEqual(result?.outcome, "Edit Mode")
 
         let failing = try makeEntry { $0.selectedText = "keep me" }
-        groq.chat = ["openai/gpt-oss-20b": (500, ""), "qwen/qwen3.8-27b": (500, "")]
+        groq.chat = ["openai/gpt-oss-20b": (500, ""), "qwen/qwen3.8-27b": (500, ""), "openai/gpt-oss-120b": (500, "")]
         let failed = await pipeline().run(failing)
         XCTAssertEqual(failed?.status, .failed)
         XCTAssertNil(failed?.finalText)
@@ -290,14 +307,48 @@ final class PipelineTests: XCTestCase {
         XCTAssertEqual(second?.finalText, "Hello world.")
         XCTAssertEqual(groq.calls.suffix(2), ["transcribe", "chat:qwen/qwen3.8-27b"])
 
-        // Both limited: no request is sent, the transcript is used, and a retry is offered.
+        // All limited: no cleanup request is sent, the transcript is used, and the wait is known.
         groq.chat["qwen/qwen3.8-27b"] = (429, "")
+        groq.chat["openai/gpt-oss-120b"] = (429, "")
         await pipeline().run(try makeEntry())
         let callsBefore = groq.calls.count
         let third = await pipeline().run(try makeEntry())
         XCTAssertEqual(groq.calls.count, callsBefore + 1, "only the transcription is sent")
         XCTAssertEqual(third?.finalText, "um hello world")
         XCTAssertEqual(third?.cleanupFailed, true)
+        let wait = try XCTUnwrap(third?.retryAt).timeIntervalSinceNow
+        XCTAssertTrue((20...30).contains(wait), "the 30 second limit, less the time already passed")
+    }
+
+    func testEmptyAnswersFallThroughTheWholeChainAndAreLogged() async throws {
+        let id = try makeEntry()
+        groq.chat = ["openai/gpt-oss-20b": (200, ""), "qwen/qwen3.8-27b": (200, "<think>only thinking</think>"), "openai/gpt-oss-120b": (200, "Hello world.")]
+        let result = await pipeline().run(id)
+        XCTAssertEqual(result?.finalText, "Hello world.")
+        XCTAssertEqual(groq.calls, ["transcribe", "chat:openai/gpt-oss-20b", "chat:qwen/qwen3.8-27b", "chat:openai/gpt-oss-120b"])
+        let log = try XCTUnwrap(result?.requestLog)
+        XCTAssertEqual(log.filter { $0.contains("HTTP 200") }.count, 4)
+        XCTAssertFalse(log.joined().contains("hello world"), "the log never holds dictated text")
+    }
+
+    func testTranscriptionFallsBackToTurboWhenRateLimited() async throws {
+        let id = try makeEntry()
+        groq.transcriptionStatusByModel = ["whisper-large-v3": 429]
+        groq.rateLimitBody = "Rate limit reached for model `whisper-large-v3` in organization `org_abc123` on seconds of audio per hour (ASH): Limit 7200, Used 7190, Requested 40. Please try again in 2m10s."
+        let result = await pipeline().run(id)
+        XCTAssertEqual(result?.status, .done)
+        XCTAssertEqual(groq.transcriptionModels, ["whisper-large-v3", "whisper-large-v3-turbo"])
+        XCTAssertEqual(cooldowns.remaining("whisper-large-v3"), 130, accuracy: 2)
+        let log = try XCTUnwrap(result?.requestLog).joined(separator: "\n")
+        XCTAssertTrue(log.contains("seconds of audio per hour"))
+        XCTAssertFalse(log.contains("org_abc123"), "the organisation ID is removed")
+
+        // Both limited: the dictation fails with its audio kept and a time to retry.
+        groq.transcriptionStatusByModel["whisper-large-v3-turbo"] = 429
+        let failed = await pipeline().run(try makeEntry())
+        XCTAssertEqual(failed?.status, .failed)
+        XCTAssertEqual(failed?.error, "Groq rate limit reached (seconds of audio per hour) for whisper-large-v3-turbo.")
+        XCTAssertNotNil(failed?.retryAt)
     }
 
     func testOnlyPressEnterSendsReturnWithoutText() async throws {

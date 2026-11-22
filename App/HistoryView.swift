@@ -160,6 +160,21 @@ struct EntryDetailView: View {
                     }
                 }
 
+                if let log = entry.requestLog, !log.isEmpty {
+                    Section {
+                        DisclosureGroup("Request log") {
+                            Text(log.joined(separator: "\n"))
+                                .font(.caption.monospaced())
+                                .textSelection(.enabled)
+                            Button { UIPasteboard.general.string = log.joined(separator: "\n") } label: {
+                                Label("Copy log", systemImage: "doc.on.doc")
+                            }
+                        }
+                    } footer: {
+                        Text("What was asked of Groq and what it answered: models, status codes and rate-limit figures. No dictated text.")
+                    }
+                }
+
                 Section {
                     LabeledContent("When", value: entry.createdAt.formatted(date: .abbreviated, time: .shortened))
                     if let outcome = entry.outcome { LabeledContent("Outcome", value: outcome) }
