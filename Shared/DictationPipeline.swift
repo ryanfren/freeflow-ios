@@ -57,6 +57,8 @@ struct DictationPipeline {
         entry.owner = AppGroup.isKeyboardExtension ? .keyboard : .app
         entry.error = nil
         entry.retryAt = nil
+        entry.deletesSelection = nil
+        entry.retryDismissed = nil
         requestLog.reset()
         entry.prompt = nil
         entry.translatedTo = nil
@@ -89,7 +91,8 @@ struct DictationPipeline {
                 let result = try await commandTransform(selectedText: selectedText, voiceCommand: raw, entry: entry)
                 entry.finalText = result.text
                 entry.prompt = result.prompt
-                entry.outcome = "Edit Mode"
+                entry.deletesSelection = result.text.isEmpty ? true : nil
+                entry.outcome = result.text.isEmpty ? "Edit Mode: selection removed" : "Edit Mode"
                 entry.cleanupFailed = false
                 return finish(entry)
             } catch {
@@ -288,7 +291,9 @@ VOICE_COMMAND: "\(voiceCommand)"
 
 SELECTED_TEXT: "\(selectedText)"
 """
-        return try await chatWithFallback(system: system, user: user) {
+        // "Delete this" has an empty answer. One empty reply could be a fluke, so a
+        // second model must agree before the selection is removed.
+        return try await chatWithFallback(system: system, user: user, emptyRepliesMeaningEmpty: 2) {
             TranscriptOutputSanitizer.commandModeTranscript($0)
         }
     }
@@ -300,8 +305,10 @@ SELECTED_TEXT: "\(selectedText)"
     private func chatWithFallback(
         system: String,
         user: String,
+        emptyRepliesMeaningEmpty: Int? = nil,
         accept: (String) throws -> String
     ) async throws -> (text: String, prompt: String) {
+        var emptyReplies = 0
         let chain = GroqModel.cleanupChain
         let models = chain.filter { !cooldowns.isCoolingDown($0.id) }
         guard !models.isEmpty else {
@@ -326,7 +333,12 @@ SELECTED_TEXT: "\(selectedText)"
                     cooldowns.set(model.id, retryAfter: retryAfter)
                 case .modelUnavailable:
                     cooldowns.set(model.id, retryAfter: Self.unavailableCooldown)
-                case .emptyOutput, .http(status: 500...599), .invalidResponse, .timedOut:
+                case .emptyOutput:
+                    emptyReplies += 1
+                    if let needed = emptyRepliesMeaningEmpty, emptyReplies >= needed {
+                        return ("", "Model: \(model.id)\n\n[System]\n\(system)\n\n[User]\n\(user)")
+                    }
+                case .http(status: 500...599), .invalidResponse, .timedOut:
                     break
                 default:
                     throw error

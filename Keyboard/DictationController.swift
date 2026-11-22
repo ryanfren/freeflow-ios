@@ -132,7 +132,9 @@ final class DictationController {
                 // Finished after the keyboard was dismissed: the field may have changed, so ask.
                 banner = Banner(text: "Your last dictation is ready", action: .insert(ready.id))
             } else if let pending = entries.first(where: {
-                $0.canRetry && $0.status != .done && !store.isActive($0.id) && isRecent($0)
+                // An edit is tied to a selection that is probably gone, so it is not re-offered.
+                $0.canRetry && $0.status != .done && !$0.isEdit && $0.retryDismissed != true
+                    && !store.isActive($0.id) && isRecent($0)
             }) {
                 // Something recent that did not finish: offer to pick it up.
                 banner = Banner(text: pending.error ?? "A dictation did not finish", isError: true, action: .retry(pending.id))
@@ -207,9 +209,14 @@ final class DictationController {
     }
 
     func dismissBanner() {
+        autoRetry?.cancel()
+        // Declined: stop offering it. It stays in History, where it can still be used.
         if case .insert(let id) = banner?.action, var entry = store.entry(id) {
-            // Declined: stop offering it. The text stays in History.
             entry.readyForInsert = nil
+            store.save(entry)
+        }
+        if case .retry(let id) = banner?.action, var entry = store.entry(id) {
+            entry.retryDismissed = true
             store.save(entry)
         }
         banner = nil
@@ -426,7 +433,8 @@ final class DictationController {
         var entry = entry
         entry.awaitingKeyboardInsert = false
         let text = entry.finalText ?? ""
-        guard !text.isEmpty || entry.pressEnter else {
+        let removesSelection = entry.isEdit && entry.deletesSelection == true
+        guard !text.isEmpty || entry.pressEnter || removesSelection else {
             store.save(entry)
             banner = Banner(text: entry.outcome ?? "No speech detected")
             return
@@ -453,7 +461,10 @@ final class DictationController {
             }
         }
 
-        if text.isEmpty {
+        if removesSelection {
+            // The instruction was to delete the selection.
+            if proxy.selectedText?.isEmpty == false { proxy.deleteBackward() }
+        } else if text.isEmpty {
             // Only "press enter" was spoken.
         } else if entry.isEdit {
             // Inserting replaces the current selection.

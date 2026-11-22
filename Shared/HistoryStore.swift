@@ -62,6 +62,11 @@ struct DictationEntry: Codable, Identifiable, Equatable {
     /// Finished while the keyboard was off screen; it offers the text when it returns.
     var readyForInsert: Bool?
 
+    /// An Edit Mode instruction whose result is nothing, such as "delete this".
+    var deletesSelection: Bool?
+    /// The user dismissed the keyboard's offer to retry; History can still retry it.
+    var retryDismissed: Bool?
+
     var isEdit: Bool { selectedText?.isEmpty == false }
     /// Something a retry could improve.
     var canRetry: Bool { status == .failed || status == .recorded || (status == .done && cleanupFailed) }

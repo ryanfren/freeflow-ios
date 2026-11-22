@@ -234,6 +234,24 @@ final class PipelineTests: XCTestCase {
         XCTAssertEqual(failed?.rawTranscript, "make this shorter")
     }
 
+    func testEditThatDeletesTheSelectionNeedsTwoModelsToAgree() async throws {
+        let id = try makeEntry { $0.selectedText = "an unwanted sentence" }
+        groq.transcription = .success(transcriptionBody("delete this"))
+        groq.chat = ["openai/gpt-oss-20b": (200, ""), "qwen/qwen3.8-27b": (200, "")]
+        let result = await pipeline().run(id)
+        XCTAssertEqual(result?.status, .done)
+        XCTAssertEqual(result?.finalText, "")
+        XCTAssertEqual(result?.deletesSelection, true)
+        XCTAssertEqual(groq.calls, ["transcribe", "chat:openai/gpt-oss-20b", "chat:qwen/qwen3.8-27b"])
+
+        // One empty reply followed by a real one is just a rewrite.
+        let other = try makeEntry { $0.selectedText = "a sentence" }
+        groq.chat = ["openai/gpt-oss-20b": (200, ""), "qwen/qwen3.8-27b": (200, "A sentence.")]
+        let rewritten = await pipeline().run(other)
+        XCTAssertEqual(rewritten?.finalText, "A sentence.")
+        XCTAssertNil(rewritten?.deletesSelection)
+    }
+
     func testSilenceHallucinationProducesNoText() async throws {
         let id = try makeEntry()
         groq.transcription = .success(transcriptionBody(" Thank you.", noSpeech: 0.8))
