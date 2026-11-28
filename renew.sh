@@ -5,7 +5,8 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-DEVICE=$(xcrun devicectl list devices 2>/dev/null | awk '/iPhone/ && /available/ && !/simulated/ {for (i=1;i<=NF;i++) if ($i ~ /^[0-9A-F]{8}-[0-9A-F]{16}$/) {print $i; exit}}')
+# A physical iPhone that is connected: its line shows "available" or "connected".
+DEVICE=$(xcrun devicectl list devices 2>/dev/null | grep -i "iphone" | grep -v "simulated" | grep -Ev "unavailable" | grep -oE "[0-9A-F]{8}-[0-9A-F]{16}" | head -1 || true)
 if [[ -z "$DEVICE" ]]; then
   echo "No connected iPhone found. Plug it in, unlock it, and try again." >&2
   exit 1
