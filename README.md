@@ -1,6 +1,6 @@
 # FreeFlow for iOS
 
-A personal iOS port of [FreeFlow](https://github.com/zachlatta/freeflow), the open-source Mac dictation app. It is a custom keyboard: tap the mic, speak, tap the checkmark, and cleaned-up text is typed into whatever app you are in. Audio and text go only to Groq, using your own API key. There is no FreeFlow server.
+A personal iOS port of [FreeFlow](https://github.com/zachlatta/freeflow), the open-source Mac dictation app. It is a custom keyboard: switch to it with the globe key and it starts listening straight away. Speak, tap the checkmark, and cleaned-up text is typed into whatever app you are in; the keyboard then switches back to your previous one. Audio and text go only to Groq, using your own API key. There is no FreeFlow server.
 
 ## What it does
 
