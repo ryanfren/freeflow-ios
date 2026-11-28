@@ -1,4 +1,10 @@
 // Signing settings shared by the app and its keyboard extension.
-// DEVELOPMENT_TEAM is your Apple developer team ID; BUNDLE_ID_PREFIX must be unique to you.
-DEVELOPMENT_TEAM = YOUR_TEAM_ID
+// Do not edit the values here. Create Config.local.xcconfig next to this file
+// (it is git-ignored) and set your own there:
+//
+//   DEVELOPMENT_TEAM = ABCDE12345      // your Apple developer team ID
+//   BUNDLE_ID_PREFIX = com.yourname    // must be unique to you
+DEVELOPMENT_TEAM =
 BUNDLE_ID_PREFIX = com.example
+
+#include? "Config.local.xcconfig"

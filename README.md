@@ -29,12 +29,19 @@ Recording stops when the keyboard is dismissed and at 5 minutes. By default the 
 
 Requirements: Xcode 26, [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`), an iPhone on iOS 26 or later.
 
-1. Set `DEVELOPMENT_TEAM` and `BUNDLE_ID_PREFIX` in `Config.xcconfig`.
+1. Create `Config.local.xcconfig` next to `Config.xcconfig` with your own signing settings. It is git-ignored.
+
+   ```
+   DEVELOPMENT_TEAM = ABCDE12345
+   BUNDLE_ID_PREFIX = com.yourname
+   ```
+
+   `DEVELOPMENT_TEAM` is your Apple developer team ID, and `BUNDLE_ID_PREFIX` must be unique to you.
 2. Run `xcodegen` to generate `FreeFlow.xcodeproj`.
 3. Open the project, pick your iPhone, and run the `FreeFlow` scheme.
 4. In the app, follow the Setup checklist: add your Groq key, allow the microphone, then add the keyboard and turn on Allow Full Access in Settings.
 
-With a free Apple developer account the build expires after 7 days; run it again from Xcode to renew.
+With a free Apple developer account the build expires after 7 days. To renew, plug in the iPhone, unlock it, and run `./renew.sh`, which rebuilds with a fresh signing profile and reinstalls.
 
 ## Tests
 
@@ -52,9 +59,11 @@ The tests use a scripted fake for Groq and synthetic audio. They cover the pipel
 - `App/`: setup, history, settings, and the fallback recorder.
 - `Tests/`: unit tests.
 
-## Credits
+## License and credits
 
-MIT-licensed code and prompts from:
+MIT; see [LICENSE](LICENSE). This is an unofficial port and is not affiliated with the FreeFlow project.
+
+It includes MIT-licensed code and prompts from:
 
 - [FreeFlow](https://github.com/zachlatta/freeflow), © 2026 Zach Latta: prompts, transcript filtering, pipeline behaviour.
 - [InPlace](https://github.com/plotarmordev/inplace-dictation-keyboard), © 2026 plotarmordev: the web microphone.
